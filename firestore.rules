@@ -1,0 +1,81 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helper functions ───
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isPollOwner(pollId) {
+      return isAuthenticated()
+        && get(/databases/$(database)/documents/polls/$(pollId)).data.organizerId == request.auth.uid;
+    }
+
+    // ─── Polls ───
+    match /polls/{pollId} {
+      // Anyone can read a poll (participants access via share link)
+      allow read: if true;
+
+      // Only authenticated users can create a poll
+      // The organizerId must match the authenticated user
+      allow create: if isAuthenticated()
+                    && request.resource.data.organizerId == request.auth.uid
+                    && request.resource.data.title is string
+                    && request.resource.data.title.size() > 0
+                    && request.resource.data.title.size() <= 200
+                    && request.resource.data.status == 'open'
+                    && request.resource.data.startDate is string
+                    && request.resource.data.endDate is string
+                    && request.resource.data.slotDuration is int
+                    && request.resource.data.generatedSlots is list;
+
+      // Only the poll owner can update
+      // organizerId cannot be changed
+      allow update: if isOwner(resource.data.organizerId)
+                    && request.resource.data.organizerId == resource.data.organizerId;
+
+      // Only the poll owner can delete
+      allow delete: if isOwner(resource.data.organizerId);
+
+      // ─── Responses (subcollection of a poll) ───
+      match /responses/{responseId} {
+        // Poll owner can read all responses (for results page)
+        // Also allow public read so participants can check existing response by name
+        allow read: if true;
+
+        // Anyone can create a response (participants are unauthenticated)
+        // Must include participantName and selectedSlots
+        allow create: if request.resource.data.participantName is string
+                      && request.resource.data.participantName.size() > 0
+                      && request.resource.data.participantName.size() <= 100
+                      && request.resource.data.selectedSlots is list
+                      && request.resource.data.selectedSlots.size() > 0;
+
+        // Anyone can update their response (identified by name, not auth)
+        // participantName cannot be changed on update
+        allow update: if request.resource.data.participantName == resource.data.participantName
+                      && request.resource.data.selectedSlots is list
+                      && request.resource.data.selectedSlots.size() > 0;
+
+        // Only the poll owner can delete responses
+        allow delete: if isPollOwner(pollId);
+      }
+    }
+
+    // ─── Users ───
+    match /users/{userId} {
+      // Users can only read and write their own document
+      allow read, write: if isOwner(userId);
+    }
+
+    // ─── Deny all other access ───
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
